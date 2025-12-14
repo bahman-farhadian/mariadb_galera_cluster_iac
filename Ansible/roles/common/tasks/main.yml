@@ -1,0 +1,98 @@
+---
+# Common initialization tasks for Debian 12 VMs
+# This runs the initialization script as root
+
+- name: Run server initialization script
+  ansible.builtin.shell: |
+    set -e
+    
+    # Configure bash.bashrc
+    echo -e '\nexport HISTCONTROL=erasedups\nexport PATH=$PATH:/sbin:/usr/sbin\n\nif [ -f /etc/bash_completion ]; then\n    . /etc/bash_completion\nfi' >> /etc/bash.bashrc
+    
+    # Configure SSH for root login with key only
+    sed -i 's/^\(#\s*\)\?PermitRootLogin.*/PermitRootLogin without-password/' /etc/ssh/sshd_config
+    mkdir -p ~/.ssh
+    chmod 700 ~/.ssh
+    
+    # Add SSH public key if provided and not already present
+    if [ -n "{{ ssh_public_key }}" ] && ! grep -qF "{{ ssh_public_key }}" ~/.ssh/authorized_keys 2>/dev/null; then
+      echo "{{ ssh_public_key }}" >> ~/.ssh/authorized_keys
+    fi
+    chmod 600 ~/.ssh/authorized_keys
+    
+    # Restart SSH service
+    systemctl restart sshd
+    
+    # Update apt sources to include contrib and non-free
+    sed -i -E 's/(bookworm.*) main.*/\1 main contrib non-free non-free-firmware/' /etc/apt/sources.list
+    
+    # Update and install packages
+    apt update
+    DEBIAN_FRONTEND=noninteractive apt install -y passwd sudo btop curl git lshw progress rsync tmux tree unrar vim wget sshuttle jq qemu-guest-agent
+    
+    # Configure sudo user (UID 1000)
+    SUDO_USER=$(getent passwd 1000 | cut -d: -f1)
+    if [ -n "$SUDO_USER" ]; then
+      USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+      usermod -aG sudo "$SUDO_USER"
+      
+      # Create sudoers file
+      if [ ! -f /etc/sudoers.d/90-"$SUDO_USER" ]; then
+        echo "$SUDO_USER ALL=(ALL:ALL) ALL" > /etc/sudoers.d/90-"$SUDO_USER"
+        chmod 440 /etc/sudoers.d/90-"$SUDO_USER"
+      fi
+      
+      # Create .bash_profile
+      if [ ! -f "$USER_HOME/.bash_profile" ]; then
+        echo -e '# ~/.bash_profile: executed by the command interpreter for login shells.\n\nif [ -f /etc/profile ]; then\n    . /etc/profile\nfi\n\nif [ -f ~/.bashrc ]; then\n    . ~/.bashrc\nfi' > "$USER_HOME/.bash_profile"
+      fi
+      
+      # Create .bash_aliases
+      if [ ! -f "$USER_HOME/.bash_aliases" ]; then
+        echo -e 'alias ls="ls --color=auto"\nalias ll="ls -alF"\nalias l="ls -A"' > "$USER_HOME/.bash_aliases"
+      fi
+      
+      # Source bash_aliases in bashrc
+      if ! grep -q ".bash_aliases" "$USER_HOME/.bashrc"; then
+        echo -e '\nif [ -f ~/.bash_aliases ]; then\n    . ~/.bash_aliases\nfi' >> "$USER_HOME/.bashrc"
+      fi
+      
+      # Add colorized PS1 prompt for user
+      if ! grep -qF '\[\033[' "$USER_HOME/.bashrc"; then
+        echo -e '\n# Colorized PS1 Prompt\nexport PS1='\''\[\033[01;32m\]\u\[\033[00m\]@\[\033[01;34m\]\h\[\033[00m\]:\[\033[01;33m\]\w\[\033[00m\]\$ '\'' ' >> "$USER_HOME/.bashrc"
+      fi
+      
+      chown -R "$SUDO_USER:$SUDO_USER" "$USER_HOME"
+    fi
+    
+    # Configure root user
+    if [ ! -f /root/.bash_profile ]; then
+      echo -e '# ~/.bash_profile: executed by the command interpreter for login shells.\n\nif [ -f /etc/profile ]; then\n    . /etc/profile\nfi\n\nif [ -f ~/.bashrc ]; then\n    . ~/.bashrc\nfi' > /root/.bash_profile
+    fi
+    
+    if [ ! -f /root/.bash_aliases ]; then
+      echo -e 'alias ls="ls --color=auto"\nalias ll="ls -alF"\nalias l="ls -A"' > /root/.bash_aliases
+    fi
+    
+    if ! grep -q ".bash_aliases" /root/.bashrc; then
+      echo -e '\nif [ -f ~/.bash_aliases ]; then\n    . ~/.bash_aliases\nfi' >> /root/.bashrc
+    fi
+    
+    # Add colorized PS1 prompt for root (red)
+    if ! grep -qF '\[\033[' /root/.bashrc; then
+      echo -e '\n# Colorized PS1 Prompt\nexport PS1='\''\[\033[01;31m\]\u\[\033[00m\]@\[\033[01;34m\]\h\[\033[00m\]:\[\033[01;33m\]\w\[\033[00m\]\$ '\'' ' >> /root/.bashrc
+    fi
+    
+    # Enable and start qemu-guest-agent
+    systemctl enable qemu-guest-agent
+    systemctl start qemu-guest-agent
+    
+    echo "Server initialization complete."
+  args:
+    executable: /bin/bash
+  register: init_result
+  changed_when: true
+
+- name: Display initialization result
+  ansible.builtin.debug:
+    msg: "{{ init_result.stdout_lines[-1] }}"

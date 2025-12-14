@@ -1,0 +1,30 @@
+---
+# Install MariaDB and Galera on Debian 12
+
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install MariaDB and Galera packages
+  ansible.builtin.apt:
+    name:
+      - mariadb-server
+      - galera-4
+      - python3-pymysql
+    state: present
+  register: mariadb_install
+
+- name: Create MariaDB log directory
+  ansible.builtin.file:
+    path: "{{ mariadb_log_dir }}"
+    state: directory
+    owner: mysql
+    group: mysql
+    mode: '0755'
+
+- name: Stop MariaDB service after initial install
+  ansible.builtin.systemd:
+    name: mariadb
+    state: stopped
+  when: mariadb_install.changed

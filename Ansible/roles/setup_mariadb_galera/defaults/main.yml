@@ -1,0 +1,18 @@
+---
+# MariaDB Galera Cluster defaults
+
+# Cluster configuration
+mariadb_cluster_name: "galera_cluster"
+
+# Admin user configuration
+mariadb_admin_user: "admin"
+
+# Galera configuration
+galera_wsrep_provider: "/usr/lib/galera/libgalera_smm.so"
+
+# Logging
+mariadb_log_dir: "/var/log/mysql"
+
+# Passwords are loaded from passwords.yml file
+# mariadb_root_password: defined in passwords.yml
+# mariadb_admin_password: defined in passwords.yml

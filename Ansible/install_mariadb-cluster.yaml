@@ -1,0 +1,19 @@
+---
+# Playbook to deploy MariaDB Galera Cluster on Debian 12
+
+- name: Initialize servers and deploy MariaDB Galera Cluster
+  hosts: mariadb_cluster
+  become: true
+  vars_files:
+    - passwords.yml
+  vars:
+    ssh_public_key: "{{ lookup('env', 'SSH_PUBLIC_KEY') | default('', true) }}"
+    mariadb_cluster_name: "galera_cluster"
+    mariadb_admin_user: "admin"
+
+  roles:
+    - role: common
+      tags: [common, init]
+    
+    - role: setup_mariadb_galera
+      tags: [mariadb, galera, cluster]

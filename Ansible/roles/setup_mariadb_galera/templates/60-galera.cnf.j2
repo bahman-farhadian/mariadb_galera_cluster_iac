@@ -1,0 +1,12 @@
+[mariadb]
+server_id               = {{ server_id }}
+log_bin                 = {{ mariadb_log_dir }}/mysql-bin.log
+binlog_format           = ROW
+default_storage_engine  = InnoDB
+innodb_autoinc_lock_mode = 2
+wsrep_on                = ON
+wsrep_provider          = {{ galera_wsrep_provider }}
+wsrep_cluster_name      = "{{ mariadb_cluster_name }}"
+wsrep_cluster_address   = "gcomm://{{ cluster_addresses }}"
+wsrep_node_address      = "{{ node_address }}:4567"
+wsrep_node_name         = "{{ inventory_hostname }}"

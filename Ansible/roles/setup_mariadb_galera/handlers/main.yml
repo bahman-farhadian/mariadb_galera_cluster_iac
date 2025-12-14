@@ -1,0 +1,11 @@
+---
+- name: restart mariadb
+  ansible.builtin.systemd:
+    name: mariadb
+    state: restarted
+    daemon_reload: true
+
+- name: reload mariadb
+  ansible.builtin.systemd:
+    name: mariadb
+    state: reloaded

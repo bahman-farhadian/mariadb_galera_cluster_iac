@@ -1,0 +1,25 @@
+---
+# Configure MariaDB Galera cluster
+
+- name: Set server_id based on inventory index
+  ansible.builtin.set_fact:
+    server_id: "{{ groups['mariadb_cluster'].index(inventory_hostname) + 1 }}"
+
+- name: Build cluster addresses list
+  ansible.builtin.set_fact:
+    cluster_addresses: "{{ groups['mariadb_cluster'] | map('extract', hostvars, 'node_address') | join(':4567,') }}:4567"
+
+- name: Configure MariaDB to bind to all interfaces
+  ansible.builtin.lineinfile:
+    path: /etc/mysql/mariadb.conf.d/50-server.cnf
+    regexp: '^bind-address'
+    line: 'bind-address = 0.0.0.0'
+    backup: true
+
+- name: Deploy Galera configuration
+  ansible.builtin.template:
+    src: 60-galera.cnf.j2
+    dest: /etc/mysql/mariadb.conf.d/60-galera.cnf
+    owner: root
+    group: root
+    mode: '0644'
