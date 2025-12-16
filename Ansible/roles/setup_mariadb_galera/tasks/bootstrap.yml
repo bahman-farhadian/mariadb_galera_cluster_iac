@@ -1,38 +1,70 @@
 ---
 # Bootstrap MariaDB Galera cluster
 
-- name: Ensure MariaDB is stopped on all nodes before bootstrap
+- name: Check if MariaDB is running
   ansible.builtin.systemd:
     name: mariadb
-    state: stopped
+  register: mariadb_status
 
-- name: Bootstrap the first node
-  ansible.builtin.command: galera_new_cluster
-  when: inventory_hostname == groups['mariadb_cluster'][0]
-  register: bootstrap_result
-  changed_when: bootstrap_result.rc == 0
+- name: Check cluster status if MariaDB is running
+  ansible.builtin.shell: mariadb -u root -p'{{ mariadb_root_password }}' -e "SHOW STATUS LIKE 'wsrep_cluster_size';" 2>/dev/null | grep wsrep_cluster_size | awk '{print $2}'
+  register: cluster_size
+  when: mariadb_status.status.ActiveState == "active"
+  changed_when: false
+  failed_when: false
 
-- name: Wait for first node to be ready
-  ansible.builtin.wait_for:
-    port: 3306
-    host: "{{ node_address }}"
-    delay: 5
-    timeout: 60
-  when: inventory_hostname == groups['mariadb_cluster'][0]
+- name: Skip bootstrap if cluster is already running
+  ansible.builtin.set_fact:
+    cluster_already_running: "{{ cluster_size.stdout | default('0') | int >= 1 }}"
 
-- name: Start MariaDB on other nodes
-  ansible.builtin.systemd:
-    name: mariadb
-    state: started
-  when: inventory_hostname != groups['mariadb_cluster'][0]
+- name: Bootstrap cluster (only if not already running)
+  when: not cluster_already_running
+  block:
+    - name: Stop MariaDB on all nodes
+      ansible.builtin.systemd:
+        name: mariadb
+        state: stopped
 
-- name: Wait for all nodes to join cluster
-  ansible.builtin.wait_for:
-    port: 3306
-    host: "{{ node_address }}"
-    delay: 3
-    timeout: 60
-  when: inventory_hostname != groups['mariadb_cluster'][0]
+    - name: Check if grastate.dat exists on first node
+      ansible.builtin.stat:
+        path: /var/lib/mysql/grastate.dat
+      register: grastate_file
+      when: inventory_hostname == groups['mariadb_cluster'][0]
+
+    - name: Set safe_to_bootstrap on first node
+      ansible.builtin.lineinfile:
+        path: /var/lib/mysql/grastate.dat
+        regexp: '^safe_to_bootstrap:'
+        line: 'safe_to_bootstrap: 1'
+      when: inventory_hostname == groups['mariadb_cluster'][0] and grastate_file.stat.exists | default(false)
+
+    - name: Bootstrap the first node
+      ansible.builtin.command: galera_new_cluster
+      when: inventory_hostname == groups['mariadb_cluster'][0]
+      register: bootstrap_result
+      changed_when: bootstrap_result.rc == 0
+
+    - name: Wait for first node to be ready
+      ansible.builtin.wait_for:
+        port: 3306
+        host: "{{ node_address }}"
+        delay: 5
+        timeout: 120
+      when: inventory_hostname == groups['mariadb_cluster'][0]
+
+    - name: Start MariaDB on other nodes
+      ansible.builtin.systemd:
+        name: mariadb
+        state: started
+      when: inventory_hostname != groups['mariadb_cluster'][0]
+
+    - name: Wait for all nodes to join cluster
+      ansible.builtin.wait_for:
+        port: 3306
+        host: "{{ node_address }}"
+        delay: 3
+        timeout: 120
+      when: inventory_hostname != groups['mariadb_cluster'][0]
 
 - name: Enable MariaDB service on boot
   ansible.builtin.systemd:
@@ -40,56 +72,38 @@
     enabled: true
 
 # Security configuration - run only on first node (will replicate to others)
-- name: Secure MariaDB installation
+- name: Check if admin user exists
+  ansible.builtin.shell: mariadb -u root -p'{{ mariadb_root_password }}' -e "SELECT User FROM mysql.user WHERE User='{{ mariadb_admin_user }}';" 2>/dev/null | grep -c "{{ mariadb_admin_user }}" || echo "0"
+  register: admin_user_exists
   when: inventory_hostname == groups['mariadb_cluster'][0]
-  block:
-    - name: Set root password
-      community.mysql.mysql_user:
-        name: root
-        host: localhost
-        password: "{{ mariadb_root_password }}"
-        login_unix_socket: /run/mysqld/mysqld.sock
-        state: present
-      ignore_errors: true
+  changed_when: false
+  failed_when: false
 
+- name: Secure MariaDB installation
+  when: inventory_hostname == groups['mariadb_cluster'][0] and (admin_user_exists.stdout | default('0') | int == 0)
+  block:
     - name: Remove anonymous users
-      community.mysql.mysql_user:
-        name: ''
-        host_all: true
-        login_unix_socket: /run/mysqld/mysqld.sock
-        state: absent
-      ignore_errors: true
+      ansible.builtin.shell: mariadb -u root -p'{{ mariadb_root_password }}' -e "DELETE FROM mysql.user WHERE User='';"
+      changed_when: true
+      failed_when: false
 
     - name: Remove test database
-      community.mysql.mysql_db:
-        name: test
-        login_unix_socket: /run/mysqld/mysqld.sock
-        state: absent
-      ignore_errors: true
+      ansible.builtin.shell: mariadb -u root -p'{{ mariadb_root_password }}' -e "DROP DATABASE IF EXISTS test;"
+      changed_when: true
+      failed_when: false
 
     - name: Create admin user with full privileges
-      community.mysql.mysql_user:
-        name: "{{ mariadb_admin_user }}"
-        host: '%'
-        password: "{{ mariadb_admin_password }}"
-        priv: '*.*:ALL,GRANT'
-        login_unix_socket: /run/mysqld/mysqld.sock
-        state: present
-
-    - name: Flush privileges
-      community.mysql.mysql_query:
-        query: FLUSH PRIVILEGES
-        login_unix_socket: /run/mysqld/mysqld.sock
+      ansible.builtin.shell: mariadb -u root -p'{{ mariadb_root_password }}' -e "CREATE USER IF NOT EXISTS '{{ mariadb_admin_user }}'@'%' IDENTIFIED BY '{{ mariadb_admin_password }}'; GRANT ALL PRIVILEGES ON *.* TO '{{ mariadb_admin_user }}'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
+      changed_when: true
 
 # Verification
 - name: Verify cluster status
-  ansible.builtin.command: >
-    mariadb -e "SHOW STATUS LIKE 'wsrep_cluster_size';"
-  register: cluster_status
+  ansible.builtin.shell: mariadb -u root -p'{{ mariadb_root_password }}' -e "SHOW STATUS LIKE 'wsrep_cluster_size';"
+  register: final_cluster_status
   changed_when: false
   when: inventory_hostname == groups['mariadb_cluster'][0]
 
 - name: Display cluster size
   ansible.builtin.debug:
-    msg: "{{ cluster_status.stdout }}"
+    msg: "{{ final_cluster_status.stdout }}"
   when: inventory_hostname == groups['mariadb_cluster'][0]

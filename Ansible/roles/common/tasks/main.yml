@@ -24,7 +24,7 @@
     systemctl restart sshd
     
     # Update apt sources to include contrib and non-free
-    sed -i -E 's/(bookworm.*) main.*/\1 main contrib non-free non-free-firmware/' /etc/apt/sources.list
+    sed -i -E 's/(bookworm.*) main.*/\1 main contrib non-free non-free-firmware/' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/mirrors/*.list 2>/dev/null || true
     
     # Update and install packages
     apt update
